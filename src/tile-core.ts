@@ -179,10 +179,10 @@ interface FileLike {
 
 /** A shard file read by HTTP range requests. */
 class RemoteFile implements FileLike {
-  constructor(readonly url: string, readonly byteLength: number) {}
+  constructor(readonly url: string, readonly byteLength: number, readonly credentials?: RequestCredentials) {}
   async slice(start: number, end?: number): Promise<ArrayBuffer> {
     const last = (end ?? this.byteLength) - 1;
-    const res = await fetch(this.url, { headers: { Range: `bytes=${start}-${last}` } });
+    const res = await fetch(this.url, { headers: { Range: `bytes=${start}-${last}` }, credentials: this.credentials });
     if (res.status !== 206 && res.status !== 200) throw new Error(`${this.url}: HTTP ${res.status}`);
     const buf = await res.arrayBuffer();
     // a server that ignores Range sends the whole file
@@ -237,8 +237,8 @@ export function locateTiles(rows: number[], index: { tile_size: number; row_grou
   return out;
 }
 
-/** Parse a shard's footer (its last `footer_bytes` bytes) and keep it. */
-export function openShard(url: string, byteLength: number, footer: ArrayBuffer): FileMetaData {
+/** Parse a shard's footer (its last `footer_bytes` bytes) and keep it; `credentials` for its own range reads. */
+export function openShard(url: string, byteLength: number, footer: ArrayBuffer, credentials?: RequestCredentials): FileMetaData {
   const known = shards.get(url);
   if (known) return known.metadata;
   const metadata = parquetMetadata(footer);
@@ -253,7 +253,7 @@ export function openShard(url: string, byteLength: number, footer: ArrayBuffer):
   const tiles = locateTiles(metadata.row_groups.map((rg) => Number(rg.num_rows)), index);
   shards.set(url, {
     metadata, rowStarts, tiles, footer, footerStart: byteLength - footer.byteLength,
-    file: new RemoteFile(url, byteLength), lists: new Map(),
+    file: new RemoteFile(url, byteLength, credentials), lists: new Map(),
     index: index && Array.isArray(index.tile_bbox) && Array.isArray(index.levels) ? index : null,
   });
   return metadata;
@@ -879,6 +879,8 @@ export function transferables(t: PackedTile): ArrayBuffer[] {
 export type WorkerRequest = (
   | {
       id: number; type: "index"; url: string; bytes: number; footer: ArrayBuffer;
+      /** fetch's credentials mode for the worker's own reads of the file. */
+      credentials?: RequestCredentials;
       /** What tiles will read, so the index lists each tile's byte ranges. */
       columns?: string[]; vector?: { name: string; dim: number } | null;
     }
@@ -886,6 +888,7 @@ export type WorkerRequest = (
   | { id: number; type: "cover"; lods: number[] }
   | {
       id: number; type: "decode"; url: string; bytes: number; footer?: ArrayBuffer; tile: number; lod: number;
+      credentials?: RequestCredentials;
       columns: string[]; stats?: boolean; vector?: { name: string; dim: number } | null; read?: ReadOptions;
       /** Several tiles of one row group, read together: one request a
        * column for their pages. The reply has `tiles` in this order. */
@@ -944,7 +947,7 @@ export async function handleRequest(m: WorkerRequest): Promise<{ reply: Record<s
     }
     if (m.type === "index") {
       const t0 = performance.now();
-      const md = openShard(m.url, m.bytes, m.footer);
+      const md = openShard(m.url, m.bytes, m.footer, m.credentials);
       const s = shards.get(m.url)!;
       const tiles = s.tiles;
       const groupBytes = md.row_groups.map((rg) => rg.columns.reduce((a, c) => a + Number(c.meta_data?.total_compressed_size ?? 0), 0));
@@ -963,7 +966,7 @@ export async function handleRequest(m: WorkerRequest): Promise<{ reply: Record<s
     }
     if (!hasShard(m.url)) {
       if (!m.footer) throw new Error(`no footer for ${m.url}`);
-      openShard(m.url, m.bytes, m.footer);
+      openShard(m.url, m.bytes, m.footer, m.credentials);
     }
     if (m.tiles && m.tiles.length > 1) {
       const tiles = await readTiles(m.url, m.tiles, m.lod, m.columns, m.stats ?? false, m.vector ?? null, m.read ?? {}, m.region, m.pieces);

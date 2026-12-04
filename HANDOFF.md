@@ -1,9 +1,20 @@
 # Handoff: deck.gl-a5pyramid
 
-Updated 2026-11-16. Design: `docs/design.md`.
+Updated 2026-11-16 and 2026-12-04. Design: `docs/design.md`.
 
 ## State
 
+- Branch `credentials` (2026-12-04, 0.5.0; for ramet47's demo map, whose
+  data host admits readers by the portal's signed cookies on
+  data.app.belian.earth, another origin than the app). `SourceOptions`
+  gains `credentials`, fetch's mode, taken by every read: the set (`open`,
+  `readSetTable`), footers, the pool's tile ranges and blocks (each `Job`
+  carries it), and a worker's own range reads (`index` and `decode`
+  messages carry it to `openShard`'s `RemoteFile`). A worker keeps a shard
+  by its URL, so the first source to open a URL decides its worker reads'
+  mode; a URL is not shared between hosts with different needs. Tests 54
+  (two new: every read with "include", none without; a worker's own
+  reads). Hugh tags v0.5.0 once merged.
 - Split from the a5-pyramids demo (`~/belian/a5-pyramid-demo`,
   `web/src/lib/pyramid/`) on 2026-11-10 with `git subtree split`, so the
   renderer's commits came along. Public at
