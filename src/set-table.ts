@@ -12,8 +12,8 @@ const COLUMNS = ["tier", "cell", "path", "rows", "tiles", "bytes", "footer_bytes
 
 /** The set a shard table at `url` describes, its shards' boxes wrapped
  * (`west > east` across the antimeridian). */
-export async function readSetTable(url: string, compressors?: Compressors): Promise<SetIndex> {
-  const res = await fetch(url);
+export async function readSetTable(url: string, compressors?: Compressors, credentials?: RequestCredentials): Promise<SetIndex> {
+  const res = await fetch(url, { credentials });
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
   const buf = await res.arrayBuffer();
   const metadata = parquetMetadata(buf);

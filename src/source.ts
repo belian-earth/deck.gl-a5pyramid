@@ -125,6 +125,14 @@ export interface SourceOptions extends ReadTuning {
    * against the level's covering, else by its box against the rings'.
    */
   region?: Ring[];
+  /**
+   * Whether reads send cookies (fetch's `credentials`): "include" for files
+   * on a host that admits a reader by its own cookies, such as signed
+   * cookies on another origin of the site, whose CORS allows credentials.
+   * Every read of the source takes it: the set, footers, tiles, and a
+   * worker's own range reads. Default: fetch's ("same-origin").
+   */
+  credentials?: RequestCredentials;
 }
 
 /** A shard's name in tile keys. */
@@ -204,6 +212,8 @@ interface Job {
   /** Where the file's data ends (its footer starts): a block is clipped to it. */
   dataEnd: number;
   region: { id: number; rings: Ring[] } | null;
+  /** fetch's credentials mode for the file (SourceOptions.credentials). */
+  credentials?: RequestCredentials;
   resolve: (v: any) => void;
   reject: (e: Error) => void;
   /** Tile layers waiting on it; it is dropped when the last one gives up. */
@@ -338,7 +348,7 @@ class Pool implements WorkerPool {
     fn();
   }
 
-  submit(j: Pick<Job, "owner" | "build" | "shard" | "url" | "ranges" | "dataEnd" | "region"> & Partial<Pick<Job, "urgent" | "affinity" | "tile">>): { job: Job; promise: Promise<any> } {
+  submit(j: Pick<Job, "owner" | "build" | "shard" | "url" | "ranges" | "dataEnd" | "region"> & Partial<Pick<Job, "urgent" | "affinity" | "tile" | "credentials">>): { job: Job; promise: Promise<any> } {
     let job!: Job;
     const promise = new Promise<any>((resolve, reject) => {
       job = { ...j, resolve, reject, waiters: 1, state: "queued", urgent: j.urgent ?? false, batch: 0, seq: 0 };
@@ -527,8 +537,8 @@ class Pool implements WorkerPool {
     const { ranges, blocks } = this.plan(wanted, job.dataEnd);
     g.aborts = ranges.map(() => new AbortController());
     Promise.all([
-      ...ranges.map((r, k) => this.fetchRange(job.url, r, g.aborts[k].signal, count).then((buf) => ({ lo: r[0], hi: r[1], buf, owned: true }))),
-      ...blocks.map((r) => this.fetchBlock(job.url, r, count).then((buf) => ({ lo: r[0], hi: r[1], buf, owned: false }))),
+      ...ranges.map((r, k) => this.fetchRange(job.url, r, g.aborts[k].signal, count, job.credentials).then((buf) => ({ lo: r[0], hi: r[1], buf, owned: true }))),
+      ...blocks.map((r) => this.fetchBlock(job.url, r, count, job.credentials).then((buf) => ({ lo: r[0], hi: r[1], buf, owned: false }))),
     ]).then(
       (pieces) => {
         if (urgent) this.fetchingUrgent--;
@@ -583,8 +593,8 @@ class Pool implements WorkerPool {
     return { ranges, blocks: [...blocks.values()] };
   }
 
-  private async fetchRange(url: string, [lo, hi]: [number, number], signal: AbortSignal | undefined, count: (b: number) => void): Promise<ArrayBuffer> {
-    const res = await fetch(url, { headers: { Range: `bytes=${lo}-${hi - 1}` }, signal });
+  private async fetchRange(url: string, [lo, hi]: [number, number], signal: AbortSignal | undefined, count: (b: number) => void, credentials?: RequestCredentials): Promise<ArrayBuffer> {
+    const res = await fetch(url, { headers: { Range: `bytes=${lo}-${hi - 1}` }, signal, credentials });
     if (res.status !== 206 && res.status !== 200) throw new Error(`${url}: HTTP ${res.status}`);
     const buf = await res.arrayBuffer();
     count(buf.byteLength);
@@ -593,7 +603,7 @@ class Pool implements WorkerPool {
   }
 
   /** A block, fetched once and kept (the most recently used last). */
-  private fetchBlock(url: string, r: [number, number], count: (b: number) => void): Promise<ArrayBuffer> {
+  private fetchBlock(url: string, r: [number, number], count: (b: number) => void, credentials?: RequestCredentials): Promise<ArrayBuffer> {
     const key = `${url}#${r[0]}-${r[1]}`;
     const hit = this.blocks.get(key);
     if (hit) {
@@ -601,7 +611,7 @@ class Pool implements WorkerPool {
       this.blocks.set(key, hit);
       return hit;
     }
-    const p = this.fetchRange(url, r, undefined, count);
+    const p = this.fetchRange(url, r, undefined, count, credentials);
     this.blocks.set(key, p);
     p.catch(() => this.blocks.delete(key));
     while (this.blocks.size > Pool.BLOCKS) this.blocks.delete(this.blocks.keys().next().value!);
@@ -676,10 +686,12 @@ export class PyramidSource {
   private readonly refreshSet?: () => Promise<SetIndex>;
   private refreshing: Promise<boolean> | null = null;
   private readonly read: ReadTuning["read"];
+  private readonly credentials?: RequestCredentials;
 
   private constructor(readonly base: string, public set: SetIndex, workers: number, readonly cacheBytes: number, worker: WorkerFactory,
     opts: SourceOptions = {}) {
     this.read = opts.read ?? {};
+    this.credentials = opts.credentials;
     this.refreshSet = opts.refresh;
     this.lods = setLods(set);
     // scalar columns by name; the vector column (an embedding), if any, apart
@@ -725,10 +737,10 @@ export class PyramidSource {
     const file = /\.(json|parquet)$/.test(new URL(base, page).pathname);
     const dir = new URL(file ? "." : base.endsWith("/") ? base : base + "/", new URL(base, page)).href;
     let set: SetIndex;
-    if (file && base.endsWith(".parquet")) set = await readSetTable(new URL(base, page).href, opts.compressors);
+    if (file && base.endsWith(".parquet")) set = await readSetTable(new URL(base, page).href, opts.compressors, opts.credentials);
     else {
       const json = file ? new URL(base, page).href : new URL("set.json", dir).href;
-      const res = await fetch(json);
+      const res = await fetch(json, { credentials: opts.credentials });
       // a directory without set.json has set.parquet: a store answers 403 or
       // 404, a development server its page
       let parsed: SetIndex | null = null;
@@ -740,7 +752,7 @@ export class PyramidSource {
           if (file) throw new Error(`${json}: ${e}`);
         }
       } else if (file || (res.status !== 404 && res.status !== 403)) throw new Error(`${json}: HTTP ${res.status}`);
-      set = parsed ?? (await readSetTable(new URL("set.parquet", dir).href, opts.compressors));
+      set = parsed ?? (await readSetTable(new URL("set.parquet", dir).href, opts.compressors, opts.credentials));
     }
     return PyramidSource.fromSet(set, { ...opts, base: dir });
   }
@@ -878,7 +890,7 @@ export class PyramidSource {
       this.footersOpening++;
       try {
         const t0 = performance.now();
-        const res = await fetch(s.url, { headers: { Range: `bytes=${bytes - footer_bytes}-${bytes - 1}` } });
+        const res = await fetch(s.url, { headers: { Range: `bytes=${bytes - footer_bytes}-${bytes - 1}` }, credentials: this.credentials });
         // an expired or superseded file: the set once more, then this shard again
         if ((res.status === 403 || res.status === 404 || res.status === 410) && retry && (await this.renew())) {
           s.opening = undefined;
@@ -894,8 +906,8 @@ export class PyramidSource {
         const url = s.url;
         const out = await this.pool.submit({
           owner: this.id,
-          build: (id) => ({ id, type: "index", url, bytes, footer: footer.slice(0), columns: this.columns, vector: this.vector }),
-          shard: url, url, ranges: null, dataEnd: bytes - footer_bytes, region: this.regionRef,
+          build: (id) => ({ id, type: "index", url, bytes, footer: footer.slice(0), columns: this.columns, vector: this.vector, credentials: this.credentials }),
+          shard: url, url, ranges: null, dataEnd: bytes - footer_bytes, region: this.regionRef, credentials: this.credentials,
           urgent: true, // a shard's index decides which tiles exist: before any tile
         }).promise;
         this.stats.indexMs += out.ms ?? 0;
@@ -1075,12 +1087,13 @@ export class PyramidSource {
     const request = (id: number, needsFooter: boolean, tiles: number[], pieces: Piece[]): WorkerRequest => ({
       id, type: "decode", url, bytes: s.entry.bytes, footer: needsFooter ? footer.slice(0) : undefined,
       tile: tiles[0], tiles: tiles.length > 1 ? tiles : undefined, lod, columns: this.columns, stats: this.pca, vector: this.vector, read, pieces,
+      credentials: this.credentials,
     });
     return this.pool.submit({
       owner: this.id,
       build: (id, needsFooter, pieces) => request(id, needsFooter, [i], pieces),
       shard: url, url, ranges: this.rangesOf(s, i), dataEnd: s.entry.bytes - s.entry.footer_bytes, region: this.regionRef,
-      urgent,
+      urgent, credentials: this.credentials,
       affinity: group >= 0 ? `${url}#${group}` : undefined,
       tile: group >= 0 && this.merge ? { n: i, merge: request } : undefined,
     });

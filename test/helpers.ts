@@ -11,7 +11,7 @@ export const ORIGIN = "http://fixtures.test/";
 const DIR = fileURLToPath(new URL("./fixtures/", import.meta.url));
 
 /** Requests served, for tests that count them. */
-export const served: { path: string; range: string | null }[] = [];
+export const served: { path: string; range: string | null; credentials: RequestCredentials | null }[] = [];
 
 /** Serve test/fixtures at ORIGIN: whole files, or one byte range (206). */
 export function installFetch() {
@@ -27,7 +27,7 @@ export function installFetch() {
       return new Response("not found", { status: 404 });
     }
     const range = new Headers(init?.headers).get("range");
-    served.push({ path: url.pathname, range });
+    served.push({ path: url.pathname, range, credentials: init?.credentials ?? null });
     const m = /^bytes=(\d+)-(\d+)$/.exec(range ?? "");
     if (!m) return new Response(new Uint8Array(body), { status: 200 });
     const start = Number(m[1]), end = Math.min(Number(m[2]), body.length - 1);

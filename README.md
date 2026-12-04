@@ -112,6 +112,12 @@ const deck = new Deck({ initialViewState: { longitude: 117.8, latitude: 4.96, zo
   its shards with `url`s (signed by a service, say); `refresh` fetches it
   again when a read is refused (403, 404, 410). `pca: true` reads the PCA
   sums `ScreenPca` needs for a set whose metadata does not ask for them.
+- `credentials` (either constructor): fetch's credentials mode for every
+  read, the set's, the footers', the tiles' and a worker's own. `"include"`
+  for a host that admits readers by its own cookies, such as signed cookies
+  on another origin of the site; its CORS must allow credentials. Default:
+  fetch's, `"same-origin"`. With `fromSet`, a shard's `path` is resolved
+  against `base`, so a set copied beside its files needs no URLs.
 - `region` (either constructor): draw only the cells of a region, given as
   polygons' outer rings (`[[lon, lat], ...]` each, holes filled, not
   crossing the antimeridian). See "A region" below.
